@@ -108,8 +108,25 @@ app.post("/kakao", async (req, res) => {
   }
 });
 
+/* =========================
+   명령 분기
+========================= */
+
 function isTodayQuery(text) {
   const cleaned = String(text).replace(/\s/g, "");
+
+  const hasSaveWord =
+    cleaned.includes("추가") ||
+    cleaned.includes("등록") ||
+    cleaned.includes("저장") ||
+    cleaned.includes("넣어") ||
+    cleaned.includes("해야") ||
+    cleaned.includes("가야") ||
+    cleaned.includes("부터") ||
+    cleaned.includes("까지");
+
+  if (hasSaveWord) return false;
+
   return (
     cleaned.includes("오늘일정") ||
     cleaned.includes("오늘할일") ||
@@ -121,6 +138,19 @@ function isTodayQuery(text) {
 
 function isWeekPlanQuery(text) {
   const cleaned = String(text).replace(/\s/g, "");
+
+  const hasSaveWord =
+    cleaned.includes("추가") ||
+    cleaned.includes("등록") ||
+    cleaned.includes("저장") ||
+    cleaned.includes("넣어") ||
+    cleaned.includes("해야") ||
+    cleaned.includes("가야") ||
+    cleaned.includes("부터") ||
+    cleaned.includes("까지");
+
+  if (hasSaveWord) return false;
+
   return (
     cleaned.includes("이번주계획") ||
     cleaned.includes("주간계획") ||
@@ -131,6 +161,26 @@ function isWeekPlanQuery(text) {
 
 function isScheduleRangeQuery(text) {
   const cleaned = String(text).replace(/\s/g, "");
+
+  const hasSaveWord =
+    cleaned.includes("추가") ||
+    cleaned.includes("등록") ||
+    cleaned.includes("저장") ||
+    cleaned.includes("넣어") ||
+    cleaned.includes("넣어줘") ||
+    cleaned.includes("해야") ||
+    cleaned.includes("해야해") ||
+    cleaned.includes("해야돼") ||
+    cleaned.includes("가야") ||
+    cleaned.includes("가야해") ||
+    cleaned.includes("있어") ||
+    cleaned.includes("있음") ||
+    cleaned.includes("부터") ||
+    cleaned.includes("까지");
+
+  // 핵심 수정:
+  // "내일 일정 추가해줘", "7월 9일 일정 등록해줘" 같은 문장은 조회가 아니라 저장으로 보내야 함
+  if (hasSaveWord) return false;
 
   const hasQueryWord =
     cleaned.includes("알려줘") ||
@@ -202,7 +252,9 @@ function isConflictResolveQuery(text) {
   return hasConflictReference && hasAction;
 }
 
-/* 조회 기능 */
+/* =========================
+   조회 기능
+========================= */
 
 async function getTodayChecklist(userId) {
   const today = getKoreaDate();
@@ -221,14 +273,14 @@ async function getTodayChecklist(userId) {
     return `오늘 등록된 일정/할 일이 없어.\n\n📅 기준 날짜: ${today}`;
   }
 
-  return makeChecklistResponse(`🌞 오늘의 체크리스트`, today, data);
+  return makeChecklistResponse("🌞 오늘의 체크리스트", today, data);
 }
 
 async function handleScheduleRangeQuery(userId, text) {
   const range = parseScheduleRange(text);
 
   if (!range) {
-    return "조회할 기간을 못 알아들었어.\n\n예시:\n다음주 일정 알려줘\n7월 일정 보여줘\n다음 달 일정 알려줘";
+    return "조회할 기간을 못 알아들었어.\n\n예시:\n내일 일정 알려줘\n다음주 일정 알려줘\n7월 일정 보여줘\n다음 달 일정 알려줘";
   }
 
   const { data, error } = await supabase
@@ -365,7 +417,9 @@ function parseScheduleRange(text) {
   return null;
 }
 
-/* 주간 로드맵 */
+/* =========================
+   주간 로드맵
+========================= */
 
 async function getWeekPlan(userId) {
   const today = getKoreaDate();
@@ -467,7 +521,8 @@ function buildRoadmapContext(tasks, today, endDate) {
     endDate,
     rule_summary: {
       external_fixed: "외부 약속/예약/병원/외식/회의/수업은 가장 우선한다.",
-      self_development: "영어/운동/독서/일반 공부는 기본 medium이며 고정 약속 사이에 배치한다.",
+      self_development:
+        "영어/운동/독서/일반 공부는 기본 medium이며 고정 약속 사이에 배치한다.",
       deadline: "마감/제출/포폴/과제는 날짜가 가까울수록 우선한다.",
       planning_style:
         "고정 약속을 먼저 고정하고, 마감 작업을 그다음, 자기계발은 빈 시간에 배치한다.",
@@ -585,7 +640,9 @@ function makeContextualSimpleWeekPlan(context) {
   return lines.join("\n");
 }
 
-/* 자연어 일정 저장 */
+/* =========================
+   자연어 일정 저장
+========================= */
 
 async function parseNaturalLanguage(text) {
   const today = getKoreaDate();
@@ -624,10 +681,12 @@ async function parseNaturalLanguage(text) {
 - 여러 일이 섞여 있으면 반드시 여러 항목으로 나눠
 - due_time은 반드시 "HH:MM" 형식으로만 출력
 - "30분 동안", "1시간 동안", "2시간", "1시간 30분", "90분" 같은 표현이 있으면 duration_minutes로 변환
+- "오전 10시부터 오후 1시까지", "10시부터 13시까지", "오후 2시~오후 5시"처럼 시작~끝 시간이 있으면 due_time은 시작시간, duration_minutes는 두 시간 차이로 계산
+- "내일 오전 10시부터 오후 1시까지 AI 하계 부트캠프 일정 추가해줘"는 조회가 아니라 저장할 일정이다
 - 기간 표현이 없으면 duration_minutes는 null
 
 우선순위 판단 기준:
-1. 외부 약속/예약/병원/치과/피부과/외식/회의/면접/수업/알바/스터디/방문은 high
+1. 외부 약속/예약/병원/치과/피부과/외식/회의/면접/수업/알바/스터디/방문/부트캠프는 high
 2. 제출/마감/지원서/포트폴리오/포폴/발표/시험/과제처럼 기한이 있는 작업은 high 또는 medium
 3. 영어 단어/운동/독서/일반 공부/자기계발은 기본 medium
 4. 자기계발이어도 시험/면접/제출/마감과 직접 연결되면 high
@@ -645,7 +704,9 @@ async function parseNaturalLanguage(text) {
   return safeJsonParseArray(content);
 }
 
-/* 삭제 기능 */
+/* =========================
+   삭제 기능
+========================= */
 
 async function handleDeleteTask(userId, userText) {
   const request = await parseDeleteRequest(userText);
@@ -800,7 +861,9 @@ async function findDeleteCandidates(userId, request) {
     : null;
 
   const filtered = data.filter((task) => {
-    const haystack = normalizeSearchText(`${task.title || ""} ${task.memo || ""}`);
+    const haystack = normalizeSearchText(
+      `${task.title || ""} ${task.memo || ""}`
+    );
 
     const titleMatch = target
       ? haystack.includes(target) ||
@@ -840,7 +903,9 @@ async function markRelatedConflictsResolved(taskIds, note) {
   }
 }
 
-/* 충돌 해결 */
+/* =========================
+   충돌 해결
+========================= */
 
 async function getLatestUnresolvedConflict(userId) {
   const { data, error } = await supabase
@@ -937,13 +1002,13 @@ async function handleConflictResolution(userId, userText, conflict) {
   if (existing && existing.status === "todo") {
     lines.push(`기존: ${formatTaskDateTime(existing)} ${existing.title}`);
   } else {
-    lines.push(`기존: 삭제/취소됨`);
+    lines.push("기존: 삭제/취소됨");
   }
 
   if (newer && newer.status === "todo") {
     lines.push(`새 일정: ${formatTaskDateTime(newer)} ${newer.title}`);
   } else {
-    lines.push(`새 일정: 삭제/취소됨`);
+    lines.push("새 일정: 삭제/취소됨");
   }
 
   return lines.join("\n");
@@ -977,8 +1042,18 @@ function parseSimpleConflictResolution(text, conflict) {
   if (bothKeep) {
     return {
       type: "resolve_conflict",
-      existing_task: { action: "keep", due_date: null, due_time: null, duration_minutes: null },
-      new_task: { action: "keep", due_date: null, due_time: null, duration_minutes: null },
+      existing_task: {
+        action: "keep",
+        due_date: null,
+        due_time: null,
+        duration_minutes: null,
+      },
+      new_task: {
+        action: "keep",
+        due_date: null,
+        due_time: null,
+        duration_minutes: null,
+      },
       mark_resolved: true,
       summary: "둘 다 유지",
     };
@@ -987,8 +1062,18 @@ function parseSimpleConflictResolution(text, conflict) {
   if (deleteExisting) {
     return {
       type: "resolve_conflict",
-      existing_task: { action: "delete", due_date: null, due_time: null, duration_minutes: null },
-      new_task: { action: "keep", due_date: null, due_time: null, duration_minutes: null },
+      existing_task: {
+        action: "delete",
+        due_date: null,
+        due_time: null,
+        duration_minutes: null,
+      },
+      new_task: {
+        action: "keep",
+        due_date: null,
+        due_time: null,
+        duration_minutes: null,
+      },
       mark_resolved: true,
       summary: "기존 일정 삭제",
     };
@@ -997,8 +1082,18 @@ function parseSimpleConflictResolution(text, conflict) {
   if (deleteNew) {
     return {
       type: "resolve_conflict",
-      existing_task: { action: "keep", due_date: null, due_time: null, duration_minutes: null },
-      new_task: { action: "delete", due_date: null, due_time: null, duration_minutes: null },
+      existing_task: {
+        action: "keep",
+        due_date: null,
+        due_time: null,
+        duration_minutes: null,
+      },
+      new_task: {
+        action: "delete",
+        due_date: null,
+        due_time: null,
+        duration_minutes: null,
+      },
       mark_resolved: true,
       summary: "새 일정 삭제",
     };
@@ -1007,7 +1102,12 @@ function parseSimpleConflictResolution(text, conflict) {
   if (hasNew && time) {
     return {
       type: "resolve_conflict",
-      existing_task: { action: "keep", due_date: null, due_time: null, duration_minutes: null },
+      existing_task: {
+        action: "keep",
+        due_date: null,
+        due_time: null,
+        duration_minutes: null,
+      },
       new_task: {
         action: "move",
         due_date: conflict.newTask.due_date,
@@ -1028,7 +1128,12 @@ function parseSimpleConflictResolution(text, conflict) {
         due_time: time,
         duration_minutes: null,
       },
-      new_task: { action: "keep", due_date: null, due_time: null, duration_minutes: null },
+      new_task: {
+        action: "keep",
+        due_date: null,
+        due_time: null,
+        duration_minutes: null,
+      },
       mark_resolved: true,
       summary: `기존 일정을 ${time}로 변경`,
     };
@@ -1186,7 +1291,9 @@ function makeConflictClarificationMessage(conflict) {
   return [
     "겹친 일정 조정 방법을 조금 더 구체적으로 말해줘.",
     "",
-    `기존: ${formatTaskDateTime(conflict.existingTask)} ${conflict.existingTask.title}`,
+    `기존: ${formatTaskDateTime(conflict.existingTask)} ${
+      conflict.existingTask.title
+    }`,
     `새 일정: ${formatTaskDateTime(conflict.newTask)} ${conflict.newTask.title}`,
     "",
     "예시:",
@@ -1207,7 +1314,9 @@ async function getTasksByIds(ids) {
   return data;
 }
 
-/* 충돌 감지 */
+/* =========================
+   충돌 감지
+========================= */
 
 async function findConflicts(userId, newRows) {
   const conflicts = [];
@@ -1322,22 +1431,55 @@ function makeConflictNotice(conflicts) {
   return lines.join("\n");
 }
 
-/* 포맷/정책 */
+/* =========================
+   포맷/정책
+========================= */
 
 function categorizeTask(task) {
   const text = `${task.title || ""} ${task.memo || ""}`.replace(/\s/g, "");
 
   const externalKeywords = [
-    "병원", "치과", "피부과", "약속", "외식", "회의", "미팅", "면접",
-    "수업", "강의", "알바", "출근", "예약", "상담", "스터디", "방문", "행사",
+    "병원",
+    "치과",
+    "피부과",
+    "약속",
+    "외식",
+    "회의",
+    "미팅",
+    "면접",
+    "수업",
+    "강의",
+    "알바",
+    "출근",
+    "예약",
+    "상담",
+    "스터디",
+    "방문",
+    "행사",
+    "부트캠프",
+    "캠프",
   ];
 
   const deadlineKeywords = [
-    "마감", "제출", "지원서", "포트폴리오", "포폴", "발표", "시험", "과제",
+    "마감",
+    "제출",
+    "지원서",
+    "포트폴리오",
+    "포폴",
+    "발표",
+    "시험",
+    "과제",
   ];
 
   const selfDevKeywords = [
-    "영어", "단어", "토익", "운동", "독서", "공부", "복습", "자기계발",
+    "영어",
+    "단어",
+    "토익",
+    "운동",
+    "독서",
+    "공부",
+    "복습",
+    "자기계발",
   ];
 
   if (externalKeywords.some((word) => text.includes(word))) {
@@ -1455,7 +1597,9 @@ function normalizeDuration(duration) {
   return Math.round(value);
 }
 
-/* 삭제 보조 */
+/* =========================
+   삭제 보조
+========================= */
 
 function fallbackDeleteTarget(text) {
   return String(text)
@@ -1537,7 +1681,9 @@ function looseTokenMatch(haystack, target) {
   return rawTokens.some((token) => haystack.includes(token));
 }
 
-/* 날짜 계산 */
+/* =========================
+   날짜 계산
+========================= */
 
 function getKoreaDate() {
   const now = new Date();
@@ -1548,7 +1694,7 @@ function getKoreaDate() {
 function addDays(dateString, days) {
   const date = new Date(`${dateString}T00:00:00+09:00`);
   date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
+  return toDateStringLocal(date);
 }
 
 function daysUntil(dateString) {
@@ -1560,7 +1706,7 @@ function daysUntil(dateString) {
 
 function getNextWeekRange(todayString) {
   const today = new Date(`${todayString}T00:00:00+09:00`);
-  const day = today.getDay(); // 일 0, 월 1
+  const day = today.getDay();
   const daysUntilNextMonday = ((8 - day) % 7) || 7;
 
   const start = new Date(today);
@@ -1570,8 +1716,8 @@ function getNextWeekRange(todayString) {
   end.setDate(start.getDate() + 6);
 
   return {
-    startDate: toDateStringKST(start),
-    endDate: toDateStringKST(end),
+    startDate: toDateStringLocal(start),
+    endDate: toDateStringLocal(end),
   };
 }
 
@@ -1606,11 +1752,6 @@ function getSpecificMonthRange(todayString, monthNumber) {
   };
 }
 
-function toDateStringKST(date) {
-  const kst = new Date(date.getTime() + 9 * 60 * 60 * 1000);
-  return kst.toISOString().slice(0, 10);
-}
-
 function toDateStringLocal(date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -1637,7 +1778,9 @@ function minutesToTime(totalMinutes) {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
-/* JSON/공통 */
+/* =========================
+   JSON/공통
+========================= */
 
 function safeJsonParseArray(content) {
   try {
