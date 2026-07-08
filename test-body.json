@@ -1,0 +1,8 @@
+{
+  "userRequest": {
+    "utterance": "이번주 계획 짜줘",
+    "user": {
+      "id": "test-user"
+    }
+  }
+}
