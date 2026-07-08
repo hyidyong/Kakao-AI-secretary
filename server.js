@@ -22,9 +22,13 @@ app.get("/", (req, res) => {
 });
 
 app.post("/kakao", async (req, res) => {
+  const startedAt = Date.now();
+
   try {
     const userText = req.body.userRequest?.utterance || "";
     const userId = req.body.userRequest?.user?.id || "test-user";
+
+    console.log("KAKAO REQUEST:", userText);
 
     const recentConflict = await getLatestUnresolvedConflict(userId);
 
@@ -34,30 +38,58 @@ app.post("/kakao", async (req, res) => {
         userText,
         recentConflict
       );
+      console.log("KAKAO RESPONSE TIME:", Date.now() - startedAt, "ms");
       return res.json(kakaoText(text));
     }
 
     if (isDeleteTaskQuery(userText)) {
       const text = await handleDeleteTask(userId, userText);
+      console.log("KAKAO RESPONSE TIME:", Date.now() - startedAt, "ms");
       return res.json(kakaoText(text));
     }
 
     if (isTodayQuery(userText)) {
       const text = await getTodayChecklist(userId);
+      console.log("KAKAO RESPONSE TIME:", Date.now() - startedAt, "ms");
       return res.json(kakaoText(text));
     }
 
     if (isWeekPlanQuery(userText)) {
       const text = await getWeekPlan(userId);
+      console.log("KAKAO RESPONSE TIME:", Date.now() - startedAt, "ms");
       return res.json(kakaoText(text));
     }
 
     if (isScheduleRangeQuery(userText)) {
       const text = await handleScheduleRangeQuery(userId, userText);
+      console.log("KAKAO RESPONSE TIME:", Date.now() - startedAt, "ms");
       return res.json(kakaoText(text));
     }
 
-    const parsedTasks = await parseNaturalLanguage(userText);
+    let parsedTasks = parseFastSchedule(userText);
+
+    if (!parsedTasks.length) {
+      try {
+        parsedTasks = await withTimeout(parseNaturalLanguage(userText), 2500);
+      } catch (err) {
+        console.error("PARSE TIMEOUT OR ERROR:", err.message);
+
+        return res.json(
+          kakaoText(
+            [
+              "일정 분석이 조금 오래 걸려서 저장을 못 했어.",
+              "",
+              "카카오 응답 시간이 짧아서 그런 것 같아.",
+              "조금 더 짧게 다시 보내줘.",
+              "",
+              "예:",
+              "내일 오전 10시 AI 하계 부트캠프 3시간",
+              "7월 10일 오후 2시 치과 1시간",
+            ].join("\n")
+          )
+        );
+      }
+    }
 
     if (!parsedTasks.length) {
       return res.json(kakaoText("일정이나 할 일로 저장할 내용을 못 찾았어."));
@@ -71,7 +103,7 @@ app.post("/kakao", async (req, res) => {
       due_time: normalizeTime(task.due_time),
       duration_minutes: normalizeDuration(task.duration_minutes),
       priority: applyPriorityPolicy(task),
-      memo: task.memo,
+      memo: task.memo || null,
       raw_text: userText,
       status: "todo",
     }));
@@ -101,6 +133,7 @@ app.post("/kakao", async (req, res) => {
         })
         .join("\n\n");
 
+    console.log("KAKAO RESPONSE TIME:", Date.now() - startedAt, "ms");
     return res.json(kakaoText(reply));
   } catch (err) {
     console.error("SERVER ERROR:", err);
@@ -112,20 +145,29 @@ app.post("/kakao", async (req, res) => {
    명령 분기
 ========================= */
 
-function isTodayQuery(text) {
+function hasSaveIntent(text) {
   const cleaned = String(text).replace(/\s/g, "");
 
-  const hasSaveWord =
+  return (
     cleaned.includes("추가") ||
     cleaned.includes("등록") ||
     cleaned.includes("저장") ||
     cleaned.includes("넣어") ||
     cleaned.includes("해야") ||
+    cleaned.includes("해야해") ||
+    cleaned.includes("해야돼") ||
     cleaned.includes("가야") ||
+    cleaned.includes("가야해") ||
+    cleaned.includes("있어") ||
+    cleaned.includes("있음") ||
     cleaned.includes("부터") ||
-    cleaned.includes("까지");
+    cleaned.includes("까지")
+  );
+}
 
-  if (hasSaveWord) return false;
+function isTodayQuery(text) {
+  const cleaned = String(text).replace(/\s/g, "");
+  if (hasSaveIntent(text)) return false;
 
   return (
     cleaned.includes("오늘일정") ||
@@ -138,21 +180,11 @@ function isTodayQuery(text) {
 
 function isWeekPlanQuery(text) {
   const cleaned = String(text).replace(/\s/g, "");
-
-  const hasSaveWord =
-    cleaned.includes("추가") ||
-    cleaned.includes("등록") ||
-    cleaned.includes("저장") ||
-    cleaned.includes("넣어") ||
-    cleaned.includes("해야") ||
-    cleaned.includes("가야") ||
-    cleaned.includes("부터") ||
-    cleaned.includes("까지");
-
-  if (hasSaveWord) return false;
+  if (hasSaveIntent(text)) return false;
 
   return (
     cleaned.includes("이번주계획") ||
+    cleaned.includes("이번주로드맵") ||
     cleaned.includes("주간계획") ||
     cleaned.includes("로드맵") ||
     cleaned.includes("계획짜")
@@ -161,26 +193,7 @@ function isWeekPlanQuery(text) {
 
 function isScheduleRangeQuery(text) {
   const cleaned = String(text).replace(/\s/g, "");
-
-  const hasSaveWord =
-    cleaned.includes("추가") ||
-    cleaned.includes("등록") ||
-    cleaned.includes("저장") ||
-    cleaned.includes("넣어") ||
-    cleaned.includes("넣어줘") ||
-    cleaned.includes("해야") ||
-    cleaned.includes("해야해") ||
-    cleaned.includes("해야돼") ||
-    cleaned.includes("가야") ||
-    cleaned.includes("가야해") ||
-    cleaned.includes("있어") ||
-    cleaned.includes("있음") ||
-    cleaned.includes("부터") ||
-    cleaned.includes("까지");
-
-  // 핵심 수정:
-  // "내일 일정 추가해줘", "7월 9일 일정 등록해줘" 같은 문장은 조회가 아니라 저장으로 보내야 함
-  if (hasSaveWord) return false;
+  if (hasSaveIntent(text)) return false;
 
   const hasQueryWord =
     cleaned.includes("알려줘") ||
@@ -250,6 +263,198 @@ function isConflictResolveQuery(text) {
     cleaned.includes("해");
 
   return hasConflictReference && hasAction;
+}
+
+/* =========================
+   빠른 일정 파서
+========================= */
+
+function parseFastSchedule(text) {
+  const dueDate = extractDateFromText(text);
+  const timeInfo = extractTimeInfoFromText(text);
+  const title = extractTitleFromText(text);
+
+  if (!dueDate || !title) return [];
+
+  return [
+    {
+      title,
+      type: timeInfo.due_time ? "event" : "task",
+      due_date: dueDate,
+      due_time: timeInfo.due_time,
+      duration_minutes: timeInfo.duration_minutes,
+      priority: "medium",
+      memo: null,
+    },
+  ];
+}
+
+function extractDateFromText(text) {
+  const cleaned = String(text).replace(/\s/g, "");
+  const today = getKoreaDate();
+
+  if (cleaned.includes("오늘")) return today;
+  if (cleaned.includes("내일")) return addDays(today, 1);
+  if (cleaned.includes("모레")) return addDays(today, 2);
+
+  const fullDate = cleaned.match(/(20\d{2})년?(\d{1,2})월(\d{1,2})일/);
+  if (fullDate) {
+    const year = Number(fullDate[1]);
+    const month = Number(fullDate[2]);
+    const day = Number(fullDate[3]);
+    return makeDateString(year, month, day);
+  }
+
+  const monthDate = cleaned.match(/(\d{1,2})월(\d{1,2})일/);
+  if (monthDate) {
+    const todayDate = new Date(`${today}T00:00:00+09:00`);
+    let year = todayDate.getFullYear();
+    const month = Number(monthDate[1]);
+    const day = Number(monthDate[2]);
+
+    const candidate = new Date(year, month - 1, day);
+    const todayLocal = new Date(
+      todayDate.getFullYear(),
+      todayDate.getMonth(),
+      todayDate.getDate()
+    );
+
+    if (candidate < todayLocal) year += 1;
+
+    return makeDateString(year, month, day);
+  }
+
+  const nextWeekday = cleaned.match(/다음주(월|화|수|목|금|토|일)요일?/);
+  if (nextWeekday) {
+    return getNextWeekdayDate(today, nextWeekday[1]);
+  }
+
+  return null;
+}
+
+function extractTimeInfoFromText(text) {
+  const cleaned = String(text).replace(/\s/g, "");
+
+  const rangeMatch = cleaned.match(
+    /(오전|오후)?(\d{1,2})시(?:(\d{1,2})분)?(?:부터|~|-)(오전|오후)?(\d{1,2})시(?:(\d{1,2})분)?(?:까지)?/
+  );
+
+  if (rangeMatch) {
+    const startMeridiem = rangeMatch[1] || null;
+    const startHour = Number(rangeMatch[2]);
+    const startMinute = rangeMatch[3] ? Number(rangeMatch[3]) : 0;
+    const endMeridiem = rangeMatch[4] || startMeridiem;
+    const endHour = Number(rangeMatch[5]);
+    const endMinute = rangeMatch[6] ? Number(rangeMatch[6]) : 0;
+
+    const start = normalizeHourMinute(startHour, startMinute, startMeridiem);
+    let end = normalizeHourMinute(endHour, endMinute, endMeridiem);
+
+    if (start && end) {
+      let duration = timeToMinutes(end) - timeToMinutes(start);
+      if (duration <= 0) duration += 24 * 60;
+
+      return {
+        due_time: `${start}:00`,
+        duration_minutes: duration,
+      };
+    }
+  }
+
+  const singleTimeMatch = cleaned.match(/(오전|오후)?(\d{1,2})시(?:(\d{1,2})분)?/);
+
+  let dueTime = null;
+
+  if (singleTimeMatch) {
+    const meridiem = singleTimeMatch[1] || null;
+    const hour = Number(singleTimeMatch[2]);
+    const minute = singleTimeMatch[3] ? Number(singleTimeMatch[3]) : 0;
+    const normalized = normalizeHourMinute(hour, minute, meridiem);
+    dueTime = normalized ? `${normalized}:00` : null;
+  }
+
+  const duration = extractDurationMinutes(text);
+
+  return {
+    due_time: dueTime,
+    duration_minutes: duration,
+  };
+}
+
+function normalizeHourMinute(hour, minute, meridiem) {
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+
+  let h = hour;
+  const m = minute;
+
+  if (meridiem === "오후" && h < 12) h += 12;
+  if (meridiem === "오전" && h === 12) h = 0;
+
+  if (!meridiem && h >= 1 && h <= 7) h += 12;
+
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+function extractDurationMinutes(text) {
+  const cleaned = String(text).replace(/\s/g, "");
+
+  const hourMinute = cleaned.match(/(\d{1,2})시간(\d{1,2})분/);
+  if (hourMinute) return Number(hourMinute[1]) * 60 + Number(hourMinute[2]);
+
+  const hourOnly = cleaned.match(/(\d{1,2})시간/);
+  if (hourOnly) return Number(hourOnly[1]) * 60;
+
+  const minuteOnly = cleaned.match(/(\d{1,3})분/);
+  if (minuteOnly) return Number(minuteOnly[1]);
+
+  return null;
+}
+
+function extractTitleFromText(text) {
+  let title = String(text);
+
+  title = title
+    .replace(/20\d{2}년/g, " ")
+    .replace(/\d{1,2}월\s*\d{1,2}일/g, " ")
+    .replace(/오늘/g, " ")
+    .replace(/내일/g, " ")
+    .replace(/모레/g, " ")
+    .replace(/다음주\s*[월화수목금토일]요일?/g, " ")
+    .replace(/오전\s*\d{1,2}시(\s*\d{1,2}분)?\s*(부터|~|-)\s*오후\s*\d{1,2}시(\s*\d{1,2}분)?\s*까지?/g, " ")
+    .replace(/오후\s*\d{1,2}시(\s*\d{1,2}분)?\s*(부터|~|-)\s*오후\s*\d{1,2}시(\s*\d{1,2}분)?\s*까지?/g, " ")
+    .replace(/오전\s*\d{1,2}시(\s*\d{1,2}분)?\s*(부터|~|-)\s*오전\s*\d{1,2}시(\s*\d{1,2}분)?\s*까지?/g, " ")
+    .replace(/오후\s*\d{1,2}시(\s*\d{1,2}분)?/g, " ")
+    .replace(/오전\s*\d{1,2}시(\s*\d{1,2}분)?/g, " ")
+    .replace(/\d{1,2}시(\s*\d{1,2}분)?/g, " ")
+    .replace(/\d{1,2}시간\s*\d{1,2}분/g, " ")
+    .replace(/\d{1,2}시간/g, " ")
+    .replace(/\d{1,3}분/g, " ")
+    .replace(/일정/g, " ")
+    .replace(/추가해줘/g, " ")
+    .replace(/추가/g, " ")
+    .replace(/등록해줘/g, " ")
+    .replace(/등록/g, " ")
+    .replace(/저장해줘/g, " ")
+    .replace(/저장/g, " ")
+    .replace(/넣어줘/g, " ")
+    .replace(/넣어/g, " ")
+    .replace(/해야\s*해/g, " ")
+    .replace(/해야해/g, " ")
+    .replace(/해야돼/g, " ")
+    .replace(/해야/g, " ")
+    .replace(/가야\s*해/g, " ")
+    .replace(/가야해/g, " ")
+    .replace(/가야/g, " ")
+    .replace(/있어/g, " ")
+    .replace(/있음/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!title || title.length < 2) return null;
+
+  return title;
 }
 
 /* =========================
@@ -445,7 +650,7 @@ async function getWeekPlan(userId) {
   const fallbackPlan = makeContextualSimpleWeekPlan(context);
 
   try {
-    const gptPlan = await withTimeout(createContextualWeekPlan(context), 4500);
+    const gptPlan = await withTimeout(createContextualWeekPlan(context), 2800);
 
     if (!gptPlan || gptPlan.trim() === "") {
       return fallbackPlan;
@@ -489,15 +694,10 @@ function buildRoadmapContext(tasks, today, endDate) {
       memo: task.memo,
     };
 
-    if (category === "external_fixed") {
-      fixedEvents.push(item);
-    } else if (category === "deadline") {
-      deadlineTasks.push(item);
-    } else if (category === "self_development") {
-      selfDevelopment.push(item);
-    } else {
-      flexibleTasks.push(item);
-    }
+    if (category === "external_fixed") fixedEvents.push(item);
+    else if (category === "deadline") deadlineTasks.push(item);
+    else if (category === "self_development") selfDevelopment.push(item);
+    else flexibleTasks.push(item);
   }
 
   const timed = sorted.filter((t) => t.due_date && t.due_time);
@@ -519,14 +719,6 @@ function buildRoadmapContext(tasks, today, endDate) {
   return {
     today,
     endDate,
-    rule_summary: {
-      external_fixed: "외부 약속/예약/병원/외식/회의/수업은 가장 우선한다.",
-      self_development:
-        "영어/운동/독서/일반 공부는 기본 medium이며 고정 약속 사이에 배치한다.",
-      deadline: "마감/제출/포폴/과제는 날짜가 가까울수록 우선한다.",
-      planning_style:
-        "고정 약속을 먼저 고정하고, 마감 작업을 그다음, 자기계발은 빈 시간에 배치한다.",
-    },
     fixedEvents,
     deadlineTasks,
     selfDevelopment,
@@ -548,8 +740,8 @@ function buildRoadmapContext(tasks, today, endDate) {
 async function createContextualWeekPlan(context) {
   const response = await openai.chat.completions.create({
     model: "gpt-4o-mini",
-    temperature: 0.25,
-    max_tokens: 750,
+    temperature: 0.2,
+    max_tokens: 550,
     messages: [
       {
         role: "system",
@@ -557,28 +749,19 @@ async function createContextualWeekPlan(context) {
 너는 카카오톡 개인 일정 코치다.
 사용자의 이번 주 일정을 보고 맥락을 고려한 실행 로드맵을 짠다.
 
-중요 규칙:
-- 외부 약속/예약/병원/외식/회의/수업은 가장 우선이며 쉽게 밀지 않는다.
-- 자기계발(영어, 운동, 독서, 일반 공부)은 기본 medium이다.
-- 마감/제출/포트폴리오/과제는 날짜가 가까울수록 우선순위를 올린다.
+규칙:
+- 외부 약속/예약/병원/외식/회의/수업은 가장 우선한다.
+- 자기계발은 고정 약속 사이에 배치한다.
+- 마감/제출/포폴/과제는 날짜가 가까울수록 우선한다.
 - 시작시간과 소요시간이 있으면 반드시 같이 표시한다.
-- 시간이 겹치면 "조정 필요"로 짚어준다.
-- 사용자가 실제로 실행할 수 있게 과하게 욕심내지 않는다.
-- 답변은 900자 이내.
-- 카카오톡에서 읽기 좋게 짧게 쓴다.
+- 시간이 겹치면 조정 필요로 짚는다.
+- 700자 이내로 짧게 쓴다.
 
-답변 형식:
+형식:
 📌 이번 주 핵심 판단
-- ...
-
 🗓 날짜별 로드맵
-- ...
-
 ⚠️ 조정 필요
-- 없으면 "큰 충돌 없음"
-
 🔥 오늘 바로 할 것
-- ...
 `,
       },
       {
@@ -641,7 +824,7 @@ function makeContextualSimpleWeekPlan(context) {
 }
 
 /* =========================
-   자연어 일정 저장
+   GPT 자연어 파서
 ========================= */
 
 async function parseNaturalLanguage(text) {
@@ -649,8 +832,8 @@ async function parseNaturalLanguage(text) {
 
   const response = await openai.chat.completions.create({
     model: "gpt-4o-mini",
-    temperature: 0.2,
-    max_tokens: 700,
+    temperature: 0.1,
+    max_tokens: 400,
     messages: [
       {
         role: "system",
@@ -674,23 +857,13 @@ async function parseNaturalLanguage(text) {
   "memo": "추가 설명" 또는 null
 }
 
-날짜/시간 기준:
-- 특정 시간이 있으면 type은 event
-- 마감만 있으면 type은 task
+규칙:
 - 날짜가 상대 표현이면 오늘 날짜 기준으로 계산
-- 여러 일이 섞여 있으면 반드시 여러 항목으로 나눠
-- due_time은 반드시 "HH:MM" 형식으로만 출력
-- "30분 동안", "1시간 동안", "2시간", "1시간 30분", "90분" 같은 표현이 있으면 duration_minutes로 변환
-- "오전 10시부터 오후 1시까지", "10시부터 13시까지", "오후 2시~오후 5시"처럼 시작~끝 시간이 있으면 due_time은 시작시간, duration_minutes는 두 시간 차이로 계산
-- "내일 오전 10시부터 오후 1시까지 AI 하계 부트캠프 일정 추가해줘"는 조회가 아니라 저장할 일정이다
-- 기간 표현이 없으면 duration_minutes는 null
-
-우선순위 판단 기준:
-1. 외부 약속/예약/병원/치과/피부과/외식/회의/면접/수업/알바/스터디/방문/부트캠프는 high
-2. 제출/마감/지원서/포트폴리오/포폴/발표/시험/과제처럼 기한이 있는 작업은 high 또는 medium
-3. 영어 단어/운동/독서/일반 공부/자기계발은 기본 medium
-4. 자기계발이어도 시험/면접/제출/마감과 직접 연결되면 high
-5. 가벼운 정리/찾아보기/언젠가 할 일은 low
+- 여러 일이 섞여 있으면 여러 항목으로 나눠
+- due_time은 "HH:MM"
+- "오전 10시부터 오후 1시까지"는 due_time 10:00, duration_minutes 180
+- 외부 약속/병원/치과/피부과/외식/회의/면접/수업/알바/스터디/방문/부트캠프는 high
+- 영어/운동/독서/일반 공부는 medium
 `,
       },
       {
@@ -750,9 +923,7 @@ async function handleDeleteTask(userId, userText) {
     })
     .in("id", ids);
 
-  if (error) {
-    return `삭제 실패: ${error.message}`;
-  }
+  if (error) return `삭제 실패: ${error.message}`;
 
   await markRelatedConflictsResolved(ids, "일정 삭제로 충돌 처리");
 
@@ -775,34 +946,21 @@ async function parseDeleteRequest(text) {
       openai.chat.completions.create({
         model: "gpt-4o-mini",
         temperature: 0.1,
-        max_tokens: 300,
+        max_tokens: 250,
         messages: [
           {
             role: "system",
             content: `
 너는 일정 삭제 명령 분석기다.
-사용자의 문장에서 삭제하려는 일정 조건을 JSON으로만 출력한다.
+오늘 날짜는 ${today}이다.
 
-오늘 날짜는 ${today}이다. 한국 시간 기준이다.
-
-반드시 JSON만 출력한다.
-마크다운 금지.
-
-출력 형식:
+JSON만 출력:
 {
-  "target_title": "삭제할 일정 제목 또는 핵심 키워드",
+  "target_title": "삭제할 핵심 키워드",
   "due_date": "YYYY-MM-DD" 또는 null,
   "due_time": "HH:MM" 또는 null,
   "scope": "one" 또는 "all"
 }
-
-규칙:
-- "오늘", "내일", "다음주 월요일" 같은 날짜 표현은 due_date로 변환한다.
-- "6시", "오후 6시" 같은 시간 표현은 due_time으로 변환한다.
-- "전부", "다", "모두"가 있으면 scope는 "all"이다.
-- 삭제/취소/지워줘 같은 말은 target_title에 넣지 않는다.
-- target_title은 짧게 핵심만 남긴다.
-예: "오늘 6시 치과 삭제해줘" → target_title: "치과", due_time: "18:00"
 `,
           },
           {
@@ -811,7 +969,7 @@ async function parseDeleteRequest(text) {
           },
         ],
       }),
-      2500
+      1800
     );
 
     const content = response.choices?.[0]?.message?.content || "{}";
@@ -847,12 +1005,9 @@ async function findDeleteCandidates(userId, request) {
     .order("due_time", { ascending: true, nullsFirst: false })
     .limit(100);
 
-  if (request.due_date) {
-    query = query.eq("due_date", request.due_date);
-  }
+  if (request.due_date) query = query.eq("due_date", request.due_date);
 
   const { data, error } = await query;
-
   if (error || !data) return [];
 
   const target = normalizeSearchText(request.target_title || "");
@@ -1165,9 +1320,7 @@ function extractKoreanTime(text, conflict) {
 
     const baseHour = Number(String(baseTime).slice(0, 2));
 
-    if (baseHour >= 12 && hour < 12) {
-      hour += 12;
-    }
+    if (baseHour >= 12 && hour < 12) hour += 12;
   }
 
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
@@ -1176,23 +1329,20 @@ function extractKoreanTime(text, conflict) {
 async function parseConflictResolution(text, conflict) {
   const today = getKoreaDate();
 
-  const response = await openai.chat.completions.create({
-    model: "gpt-4o-mini",
-    temperature: 0.1,
-    max_tokens: 500,
-    messages: [
-      {
-        role: "system",
-        content: `
+  try {
+    const response = await withTimeout(
+      openai.chat.completions.create({
+        model: "gpt-4o-mini",
+        temperature: 0.1,
+        max_tokens: 300,
+        messages: [
+          {
+            role: "system",
+            content: `
 너는 일정 충돌 해결 비서다.
-사용자의 말을 보고 기존 일정과 새 일정에 어떤 조치를 할지 JSON으로만 출력한다.
+오늘 날짜는 ${today}이다.
+JSON만 출력한다.
 
-오늘 날짜는 ${today}이다. 한국 시간 기준이다.
-
-반드시 JSON만 출력한다.
-마크다운 금지.
-
-출력 형식:
 {
   "type": "resolve_conflict" 또는 "unknown",
   "existing_task": {
@@ -1208,33 +1358,28 @@ async function parseConflictResolution(text, conflict) {
     "duration_minutes": 숫자 또는 null
   },
   "mark_resolved": true 또는 false,
-  "summary": "짧은 한국어 요약"
+  "summary": "짧은 요약"
 }
-
-해석 규칙:
-- existing_task는 기존 일정이다.
-- new_task는 새 일정이다.
-- "새 일정은 8시로"는 반드시 new_task만 move한다.
-- "기존 일정은 7시로"는 반드시 existing_task만 move한다.
-- "새 일정을 먼저"는 new_task keep, existing_task는 사용자가 말한 시간으로 move한다.
-- "둘 다 유지"는 둘 다 keep, mark_resolved true.
-- 시간이 불분명하면 type은 unknown.
-- "7시"처럼 오전/오후가 없고 충돌 시간이 오후대면 오후로 해석한다.
 `,
-      },
-      {
-        role: "user",
-        content: JSON.stringify({
-          user_text: text,
-          existing_task: conflict.existingTask,
-          new_task: conflict.newTask,
-        }),
-      },
-    ],
-  });
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              user_text: text,
+              existing_task: conflict.existingTask,
+              new_task: conflict.newTask,
+            }),
+          },
+        ],
+      }),
+      1800
+    );
 
-  const content = response.choices?.[0]?.message?.content || "{}";
-  return safeJsonParseObject(content);
+    const content = response.choices?.[0]?.message?.content || "{}";
+    return safeJsonParseObject(content);
+  } catch {
+    return null;
+  }
 }
 
 async function applyConflictTaskInstruction(task, instruction) {
@@ -1721,6 +1866,34 @@ function getNextWeekRange(todayString) {
   };
 }
 
+function getNextWeekdayDate(todayString, weekdayKorean) {
+  const map = {
+    일: 0,
+    월: 1,
+    화: 2,
+    수: 3,
+    목: 4,
+    금: 5,
+    토: 6,
+  };
+
+  const targetDay = map[weekdayKorean];
+  if (targetDay === undefined) return null;
+
+  const today = new Date(`${todayString}T00:00:00+09:00`);
+  const currentDay = today.getDay();
+
+  let diff = targetDay - currentDay;
+  if (diff <= 0) diff += 7;
+
+  diff += 7;
+
+  const target = new Date(today);
+  target.setDate(today.getDate() + diff);
+
+  return toDateStringLocal(target);
+}
+
 function getMonthRangeFromDate(todayString, offsetMonths = 0) {
   const today = new Date(`${todayString}T00:00:00+09:00`);
   const year = today.getFullYear();
@@ -1750,6 +1923,13 @@ function getSpecificMonthRange(todayString, monthNumber) {
     startDate: toDateStringLocal(start),
     endDate: toDateStringLocal(end),
   };
+}
+
+function makeDateString(year, month, day) {
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(
+    2,
+    "0"
+  )}-${String(day).padStart(2, "0")}`;
 }
 
 function toDateStringLocal(date) {
@@ -1815,7 +1995,7 @@ function withTimeout(promise, ms) {
   return Promise.race([
     promise,
     new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("GPT 응답 시간 초과")), ms)
+      setTimeout(() => reject(new Error("응답 시간 초과")), ms)
     ),
   ]);
 }
